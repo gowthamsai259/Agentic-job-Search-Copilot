@@ -1,0 +1,127 @@
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:-root}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:-example}
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 15s
+      timeout: 30s
+      retries: 10
+      start_period: 60s
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-guest}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:-guest}
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 15s
+      timeout: 20s
+      retries: 10
+      start_period: 60s
+
+  auth-service:
+    build: ./services/auth-service
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      PORT: ${AUTH_PORT:-8001}
+    ports:
+      - "${AUTH_PORT:-8001}:8001"
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  job-service:
+    build: ./services/job-service
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      PORT: ${JOB_PORT:-3001}
+    ports:
+      - "${JOB_PORT:-3001}:3001"
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  agent-service:
+    build: ./services/agent-service
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      PORT: ${AGENT_PORT:-8002}
+    ports:
+      - "${AGENT_PORT:-8002}:8002"
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      job-service:
+        condition: service_started
+
+  ingestion-worker:
+    build: ./services/ingestion-worker
+    restart: unless-stopped
+    env_file: .env
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    environment:
+      VITE_AUTH_URL: ${VITE_AUTH_URL:-http://localhost:8001}
+      VITE_AGENT_URL: ${VITE_AGENT_URL:-http://localhost:8002}
+      VITE_JOB_URL: ${VITE_JOB_URL:-http://localhost:3001}
+    ports:
+      - "${FRONTEND_PORT:-5173}:5173"
+    depends_on:
+      - auth-service
+      - job-service
+      - agent-service
+
+volumes:
+  mongo_data:
+  redis_data:
+  rabbitmq_data:
